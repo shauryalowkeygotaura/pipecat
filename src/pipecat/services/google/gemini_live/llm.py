@@ -2213,16 +2213,28 @@ class GeminiLiveLLMService(LLMService[GeminiLiveLLMAdapter]):
             pass
 
     async def _handle_msg_model_turn(self, msg: LiveServerMessage):
-        """Handle the model turn message."""
+        """Handle the model turn message.
+
+        A single ``model_turn`` can carry several parts (for example a thought
+        part ahead of an audio part), so every part is processed in order.
+        """
         assert msg.server_content is not None and msg.server_content.model_turn is not None
 
         parts = msg.server_content.model_turn.parts
         if not parts:
             return
-        part = parts[0]
 
         await self.stop_ttfb_metrics()
 
+        # Check for grounding metadata in server content
+        if msg.server_content.grounding_metadata:
+            self._accumulated_grounding_metadata = msg.server_content.grounding_metadata
+
+        for part in parts:
+            await self._handle_model_turn_part(part)
+
+    async def _handle_model_turn_part(self, part: Part):
+        """Handle one part of a model turn: text, a thought, or audio."""
         # part.text is added when `modalities` is set to TEXT; otherwise, it's None
         text = part.text
         if text:
@@ -2246,11 +2258,7 @@ class GeminiLiveLLMService(LLMService[GeminiLiveLLMAdapter]):
                 frame = LLMTextFrame(text=text)
                 await self.push_frame(frame)
 
-        # Check for grounding metadata in server content
-        if msg.server_content and msg.server_content.grounding_metadata:
-            self._accumulated_grounding_metadata = msg.server_content.grounding_metadata
-
-        # If we have no audio, stop here.
+        # If this part has no audio, stop here.
         # All logic below this point pertains to the AUDIO modality.
         inline_data = part.inline_data
         if not inline_data:
